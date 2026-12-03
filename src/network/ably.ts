@@ -1,6 +1,7 @@
 export let ablyRoom: any = null;
 export let playersChannel: any = null;
 const ABLY_ROOM_NAME = 'bazs-rng-global';
+const GLOBAL_LUCK_CHANNEL_NAME = 'bazs-rng-global-luck';
 const ABLY_TOKEN_ENDPOINT = window.ABLY_TOKEN_ENDPOINT || '/api/ably-token';
 const ablyStatus = document.getElementById('ably-status');
 
@@ -12,6 +13,7 @@ type AblyDependencies = {
     updateRemotePlayer: (member: any) => void;
     removeRemotePlayer: (clientId: string) => void;
     publishPlayerPosition: (force?: boolean) => void;
+    onGlobalLuckState: (state: any) => void;
 };
 let deps: AblyDependencies;
 function addChatMsg(...args: Parameters<AblyDependencies['addChatMsg']>) { deps.addChatMsg(...args); }
@@ -85,6 +87,18 @@ async function initAblyChat() {
         yaw: deps.playerGroup.rotation.y, moving: false
     });
     publishPlayerPosition(true);
+
+    try {
+        const globalLuckChannel = pubsubDeviceClient.channels.get(GLOBAL_LUCK_CHANNEL_NAME);
+        globalLuckChannel.subscribe('state', (message) => deps.onGlobalLuckState(message?.data));
+        await globalLuckChannel.attach();
+        const history = await globalLuckChannel.history({ limit: 1 });
+        const latestState = history?.items?.[0]?.data;
+        if (latestState) deps.onGlobalLuckState(latestState);
+    } catch (error) {
+        // This optional feature must not interrupt existing chat or player-presence initialization.
+        console.warn('Global luck channel unavailable; existing online features remain active.', error);
+    }
 }
 
 export function initAblyRealtime(dependencies: AblyDependencies): Promise<void> {

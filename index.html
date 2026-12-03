@@ -143,6 +143,10 @@
         @media (max-width: 520px) { .modal-ui, #admin-ui { width: calc(100vw - 32px); max-width: none; padding: 18px; } #aura-name { font-size: 2em; } }
         @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; } }
         .admin-slider-val { min-width: 52px; text-align: right; font-weight: bold; color: #e74c3c; font-size: 0.9em; }
+        .quest-button { position:absolute; top:54px; left:14px; z-index:9; padding:7px 11px; border:1px solid rgba(255,215,0,.45); border-radius:10px; background:rgba(0,0,0,.72); color:#ffe08a; font:700 13px Arial,sans-serif; cursor:pointer; }
+        .quest-button:hover, .quest-button:focus-visible { background:rgba(112,83,22,.82); outline:2px solid #ffe08a; outline-offset:2px; }
+        .global-luck-input { box-sizing:border-box; width:100%; margin:5px 0; padding:8px; border:1px solid #555; border-radius:6px; background:#111722; color:white; }
+        #global-luck-message { min-height:1.3em; margin:8px 0 0; color:#b8c8d8; font-size:.82em; }
     </style>
     <script src="https://cdn.ably.com/lib/ably.min-3.js"></script>
     <script src="https://cdn.ably.com/lib/ably-chat.umd.cjs-2.js"></script>
@@ -159,7 +163,7 @@
         <p><kbd>Shift</kbd> Dash <span>·</span> <kbd>Mouse</kbd> Look</p>
         <p><kbd>R</kbd> Roll <span>·</span> <kbd>T</kbd> Auto-roll</p>
         <p><kbd>I</kbd> Inventory <span>·</span> <kbd>F</kbd> Aura filter</p>
-        <p><kbd>E</kbd> Trade / gloves (near an NPC)</p>
+        <p><kbd>E</kbd> Quests / trade / gloves (nearby)</p>
         <p><kbd>Enter</kbd> Chat <span>·</span> <kbd>Esc</kbd> Close admin panel</p>
     </div>
 </div>
@@ -203,10 +207,28 @@
         </div>
         <button style="margin-top:8px; padding:6px 10px; background:rgba(231,76,60,0.12); color:#e74c3c; border:1px solid rgba(231,76,60,0.3); border-radius:6px; cursor:pointer; font-size:0.78em; width:100%; transition:0.2s;" onmouseenter="this.style.background='rgba(231,76,60,0.28)'" onmouseleave="this.style.background='rgba(231,76,60,0.12)'" onclick="resetAdminLuck()">↺ Reset Luck to ×1</button>
     </div>
+    <div class="admin-section">
+        <h3>🌍 Global Luck (online players)</h3>
+        <p style="font-size:.8em;color:#aaa;margin:0 0 8px;">This server-authorized boost reaches players connected now and expires automatically. It is not saved to your local game.</p>
+        <label for="global-luck-key" style="font-size:.8em;color:#ccc;">Vercel global-luck admin key</label>
+        <input id="global-luck-key" class="global-luck-input" type="password" autocomplete="new-password" placeholder="Enter the configured admin key">
+        <div style="display:flex;gap:8px;">
+            <label style="flex:1;font-size:.8em;color:#ccc;">Multiplier
+                <input id="global-luck-multiplier" class="global-luck-input" type="number" min="1" max="10000" step="1" value="2">
+            </label>
+            <label style="flex:1;font-size:.8em;color:#ccc;">Duration (minutes)
+                <input id="global-luck-duration" class="global-luck-input" type="number" min="1" max="60" step="1" value="10">
+            </label>
+        </div>
+        <button id="global-luck-apply" class="btn-action" style="width:100%;margin-top:4px;">Grant Luck to Online Players</button>
+        <button id="global-luck-reset" class="btn-action" style="width:100%;margin-top:7px;background:#6b3840;">Reset Global Luck</button>
+        <p id="global-luck-message" role="status" aria-live="polite">Requires GLOBAL_LUCK_ADMIN_KEY in Vercel environment settings.</p>
+    </div>
     <button class="admin-close-btn" onclick="closeAdmin()">✕ Close Admin Panel</button>
 </div>
 
 <div id="players-online" style="position:absolute;top:14px;left:14px;z-index:8;padding:7px 11px;border:1px solid rgba(112,214,162,.35);border-radius:10px;background:rgba(0,0,0,.55);color:#70d6a2;font:600 13px Arial;pointer-events:none;">🟢 1 player online</div>
+<button id="quest-open-button" class="quest-button" type="button" style="display:none;">📜 Quests</button>
 <div id="hud">
     <div style="display:flex; gap: 10px;">
         <div id="auto-status" class="status-badge">AUTO: OFF</div>
@@ -221,6 +243,16 @@
 
     <p id="aura-name">Basic</p>
     <p id="aura-chance">1 in 1</p>
+</div>
+
+<div id="quest-ui" class="modal-ui" aria-labelledby="quest-title">
+    <h2 id="quest-title" class="modal-header" style="color:#ffe08a;">Wayfinder Board</h2>
+    <p style="margin:2px 0 10px;color:#cbd5e1;">First Steps: explore the island and try your luck.</p>
+    <div class="trade-item"><span>Complete rolls</span><strong id="quest-roll-progress">0 / 5</strong></div>
+    <div class="trade-item"><span>Collect clovers</span><strong id="quest-clover-progress">0 / 3</strong></div>
+    <p id="quest-status" role="status" aria-live="polite" style="color:#b8c8d8;">Reward: 1 Luck Potion</p>
+    <button id="quest-claim-button" class="btn-action" type="button" disabled>Claim Luck Potion</button>
+    <button id="quest-close-button" class="close-btn" type="button">Close</button>
 </div>
 
 <div id="inventory-ui" class="modal-ui">

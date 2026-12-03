@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { AURAS, CRAFTABLES, GLOVES } from "./game/catalog";
+import { advanceQuestProgress, createInitialQuestProgress, FIRST_STEPS_TARGETS, isFirstStepsComplete, normalizeQuestProgress } from "./game/quests";
 import { renderAuraList } from "./ui/inventory";
 import { ablyRoom, playersChannel, getAnonymousClientId, initAblyRealtime } from "./network/ably";
 
@@ -424,8 +425,12 @@ scene.fog = new THREE.Fog(0x070b18, 38, 190);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-renderer.setSize(window.innerWidth, window.innerHeight);
+const MAX_RENDER_PIXEL_RATIO = 1.5;
+function resizeRenderer() {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_RENDER_PIXEL_RATIO));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
+resizeRenderer();
 document.body.appendChild(renderer.domElement);
 
 const ambientLight = new THREE.AmbientLight(0x7184b7, 0.28);
@@ -437,12 +442,18 @@ scene.add(dirLight);
 const terrainHeightMap = {};
 const spawnPoints = []; 
 const islandRadius = 120; 
+const SPAWN_EXCLUSION_ZONES = [
+    { x: 55, z: 45, radius: 6 }, { x: -58, z: -45, radius: 6 },
+    { x: 70, z: 0, radius: 6.5 }, { x: 0, z: -70, radius: 6.5 },
+    { x: 7, z: 15, radius: 2.2 }
+];
 
 function buildTerrain() {
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const grass = new THREE.MeshLambertMaterial({ color: 0x183b35, emissive: 0x061511, emissiveIntensity: 0.3 });
     const highGrass = new THREE.MeshLambertMaterial({ color: 0x23524a, emissive: 0x0b201b, emissiveIntensity: 0.32 });
     const sand = new THREE.MeshLambertMaterial({ color: 0x5c5360, emissive: 0x17121e, emissiveIntensity: 0.22 });
+    const counts = { grass: 0, highGrass: 0, sand: 0 };
     for (let x = -islandRadius; x <= islandRadius; x++) {
         for (let z = -islandRadius; z <= islandRadius; z++) {
             const dist = Math.sqrt(x * x + z * z);
@@ -458,16 +469,41 @@ function buildTerrain() {
 
             terrainHeightMap[`${x},${z}`] = y;
             const isSand = dist > islandRadius - 13 || y <= 1;
-            spawnPoints.push({ x, y, z, isSand });
-
-            const voxel = new THREE.Mesh(geo, y >= 7 ? highGrass : (isSand ? sand : grass));
-            voxel.scale.y = y + 1;
-            voxel.position.set(x, (y + 1) / 2 - 0.5, z);
-            scene.add(voxel);
+            const blockedForSpawn = SPAWN_EXCLUSION_ZONES.some(zone => (x - zone.x) ** 2 + (z - zone.z) ** 2 < zone.radius ** 2);
+            if (!blockedForSpawn) spawnPoints.push({ x, y, z, isSand });
+            counts[y >= 7 ? 'highGrass' : (isSand ? 'sand' : 'grass')]++;
         }
     }
+
+    const batches = {
+        grass: new THREE.InstancedMesh(geo, grass, counts.grass),
+        highGrass: new THREE.InstancedMesh(geo, highGrass, counts.highGrass),
+        sand: new THREE.InstancedMesh(geo, sand, counts.sand)
+    };
+    const offsets = { grass: 0, highGrass: 0, sand: 0 };
+    const dummy = new THREE.Object3D();
+    for (let x = -islandRadius; x <= islandRadius; x++) {
+        for (let z = -islandRadius; z <= islandRadius; z++) {
+            const y = terrainHeightMap[`${x},${z}`];
+            if (y === undefined) continue;
+            const dist = Math.sqrt(x * x + z * z);
+            const isSand = dist > islandRadius - 13 || y <= 1;
+            const kind = y >= 7 ? 'highGrass' : (isSand ? 'sand' : 'grass');
+            dummy.position.set(x, (y + 1) / 2 - 0.5, z);
+            dummy.scale.set(1, y + 1, 1);
+            dummy.updateMatrix();
+            batches[kind].setMatrixAt(offsets[kind]++, dummy.matrix);
+        }
+    }
+    Object.values(batches).forEach(batch => {
+        batch.instanceMatrix.needsUpdate = true;
+        batch.computeBoundingSphere();
+        scene.add(batch);
+    });
 }
 buildTerrain();
+const landSpawnPoints = spawnPoints.filter(point => !point.isSand);
+const beachSpawnPoints = spawnPoints.filter(point => point.isSand);
 
 const water = new THREE.Mesh(
     new THREE.PlaneGeometry(900, 900),
@@ -523,6 +559,7 @@ playerGroup.position.set(0, 15, 5);
 // Remote player avatars are lightweight copies rendered locally from Ably presence.
 const remotePlayers = new Map();
 let lastPresenceUpdate = 0;
+let lastPublishedPresence: { x: number; y: number; z: number; yaw: number; moving: boolean } | null = null;
 const playersOnlineLabel = byId('players-online');
 function makeRemoteAvatar(clientId) {
     const group = new THREE.Group();
@@ -572,8 +609,15 @@ function removeRemotePlayer(clientId) {
 function publishPlayerPosition(force=false) {
     if (!playersChannel || !playersChannel.presence || !gameStarted) return;
     const now=performance.now(); if (!force && now-lastPresenceUpdate<100) return;
-    lastPresenceUpdate=now;
     const data={x:playerGroup.position.x,y:playerGroup.position.y,z:playerGroup.position.z,yaw:playerGroup.rotation.y,moving:velocity.lengthSq()>.5};
+    if (!force && lastPublishedPresence &&
+        Math.abs(data.x-lastPublishedPresence.x) < 0.04 &&
+        Math.abs(data.y-lastPublishedPresence.y) < 0.04 &&
+        Math.abs(data.z-lastPublishedPresence.z) < 0.04 &&
+        Math.abs(data.yaw-lastPublishedPresence.yaw) < 0.035 &&
+        data.moving === lastPublishedPresence.moving) return;
+    lastPresenceUpdate=now;
+    lastPublishedPresence={...data};
     playersChannel.presence.update(data).catch(err=>console.warn('Player position sync failed',err));
 }
 
@@ -615,8 +659,19 @@ const decorMaterials = {
     rock: new THREE.MeshLambertMaterial({ color: 0x343852, emissive: 0x0b0d1b }),
     crystal: new THREE.MeshBasicMaterial({ color: 0x5b8cff, transparent: true, opacity: 0.68 }),
     ruin: new THREE.MeshLambertMaterial({ color: 0x45405a, emissive: 0x100d1c }),
-    gold: new THREE.MeshBasicMaterial({ color: 0xffbf57, transparent: true, opacity: 0.86 })
+    gold: new THREE.MeshBasicMaterial({ color: 0xffbf57, transparent: true, opacity: 0.86 }),
+    hutWood: new THREE.MeshLambertMaterial({ color: 0x6b493b, emissive: 0x160e0b }),
+    hutTrim: new THREE.MeshLambertMaterial({ color: 0xb68155, emissive: 0x21140a }),
+    hutRoof: new THREE.MeshLambertMaterial({ color: 0x4d3947, emissive: 0x120c16 }),
+    hill: new THREE.MeshLambertMaterial({ color: 0x315547, emissive: 0x0b1b16 }),
+    hillTop: new THREE.MeshLambertMaterial({ color: 0x456b50, emissive: 0x10251a }),
+    boardFace: new THREE.MeshLambertMaterial({ color: 0x654635, emissive: 0x1d1008 })
 };
+const structureBoxGeometry = new THREE.BoxGeometry(1, 1, 1);
+const hutRoofGeometry = new THREE.ConeGeometry(3.35, 2.2, 4, 1);
+const hillGeometry = new THREE.ConeGeometry(5.5, 4.5, 8, 1);
+const hillCapGeometry = new THREE.ConeGeometry(3.0, 1.8, 7, 1);
+const questBoardGroup = new THREE.Group();
 
 function addDecoration(group, x, z, y) {
     group.position.set(x, y, z);
@@ -688,6 +743,85 @@ function addRuin(x, z) {
     addDecoration(ruin, x, z, y);
 }
 
+function addStructureBox(parent, material, x, y, z, sx, sy, sz, geometry = structureBoxGeometry) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    if (geometry === structureBoxGeometry) mesh.scale.set(sx, sy, sz);
+    parent.add(mesh);
+    return mesh;
+}
+
+function addHut(x, z, roofMaterial = decorMaterials.hutRoof) {
+    const groundY = terrainHeightMap[`${x},${z}`];
+    if (groundY === undefined) return;
+    const hut = new THREE.Group();
+    addStructureBox(hut, decorMaterials.hutWood, 0, 0.12, 0, 5, 0.24, 4.6);
+    addStructureBox(hut, decorMaterials.hutWood, 0, 1.2, -1.95, 4.5, 2.2, 0.3);
+    addStructureBox(hut, decorMaterials.hutWood, -2.1, 1.2, 0, 0.3, 2.2, 3.8);
+    addStructureBox(hut, decorMaterials.hutWood, 2.1, 1.2, 0, 0.3, 2.2, 3.8);
+    addStructureBox(hut, decorMaterials.hutWood, -1.45, 1.2, 1.85, 1.6, 2.2, 0.3);
+    addStructureBox(hut, decorMaterials.hutWood, 1.45, 1.2, 1.85, 1.6, 2.2, 0.3);
+    addStructureBox(hut, decorMaterials.hutTrim, 0, 2.05, 1.85, 1.3, 0.5, 0.34);
+    addStructureBox(hut, decorMaterials.boardFace, 0, 0.9, 2.05, 1.1, 1.55, 0.12);
+    addStructureBox(hut, decorMaterials.hutTrim, 0, 0.2, 2.45, 1.35, 0.35, 0.8);
+    const roof = new THREE.Mesh(hutRoofGeometry, roofMaterial);
+    roof.position.y = 3.05;
+    roof.rotation.y = Math.PI / 4;
+    hut.add(roof);
+    addStructureBox(hut, decorMaterials.hutTrim, -1.1, 1.35, 0.16, 0.52, 0.48, 0.08);
+    addStructureBox(hut, decorMaterials.hutTrim, 1.1, 1.35, 0.16, 0.52, 0.48, 0.08);
+    hut.position.set(x, groundY + 0.5, z);
+    scene.add(hut);
+    solidMapColliders.push(
+        { x, z: z - 1.85, radius: 2.0, minY: groundY, maxY: groundY + 3.2 },
+        { x: x - 2.1, z, radius: 0.55, minY: groundY, maxY: groundY + 2.5 },
+        { x: x + 2.1, z, radius: 0.55, minY: groundY, maxY: groundY + 2.5 },
+        { x: x - 1.45, z: z + 1.85, radius: 0.75, minY: groundY, maxY: groundY + 2.5 },
+        { x: x + 1.45, z: z + 1.85, radius: 0.75, minY: groundY, maxY: groundY + 2.5 }
+    );
+}
+
+function addHill(x, z, scale = 1) {
+    const groundY = terrainHeightMap[`${x},${z}`];
+    if (groundY === undefined) return;
+    const hill = new THREE.Group();
+    const mound = new THREE.Mesh(hillGeometry, decorMaterials.hill);
+    mound.scale.setScalar(scale);
+    mound.position.y = 2.25 * scale;
+    hill.add(mound);
+    const cap = new THREE.Mesh(hillCapGeometry, decorMaterials.hillTop);
+    cap.scale.setScalar(scale);
+    cap.position.set(0.4 * scale, 4.1 * scale, -0.45 * scale);
+    hill.add(cap);
+    hill.position.set(x, groundY + 0.5, z);
+    scene.add(hill);
+    solidMapColliders.push({ x, z, radius: 4.7 * scale, minY: groundY, maxY: groundY + 4.7 * scale });
+}
+
+function addQuestBoard() {
+    const x = 7, z = 15;
+    const groundY = terrainHeightMap[`${x},${z}`];
+    if (groundY === undefined) return;
+    const signCanvas = document.createElement('canvas');
+    signCanvas.width = 512; signCanvas.height = 256;
+    const ctx = signCanvas.getContext('2d');
+    if (ctx) {
+        ctx.fillStyle = '#39271f'; ctx.fillRect(0, 0, 512, 256);
+        ctx.strokeStyle = '#e4b965'; ctx.lineWidth = 12; ctx.strokeRect(10, 10, 492, 236);
+        ctx.fillStyle = '#ffe08a'; ctx.font = 'bold 70px Georgia'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('QUESTS', 256, 128);
+    }
+    const signMaterial = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(signCanvas) });
+    addStructureBox(questBoardGroup, decorMaterials.hutTrim, -0.95, 1.1, 0, 0.18, 2.2, 0.18);
+    addStructureBox(questBoardGroup, decorMaterials.hutTrim, 0.95, 1.1, 0, 0.18, 2.2, 0.18);
+    addStructureBox(questBoardGroup, decorMaterials.hutTrim, 0, 2.08, 0, 2.15, 0.18, 0.18);
+    addStructureBox(questBoardGroup, signMaterial, 0, 1.32, 0.12, 1.82, 1.25, 0.12);
+    addStructureBox(questBoardGroup, decorMaterials.hutTrim, 0, 0.18, 0.5, 2.25, 0.32, 0.95);
+    questBoardGroup.position.set(x, groundY + 0.5, z);
+    scene.add(questBoardGroup);
+    solidMapColliders.push({ x, z, radius: 0.45, minY: groundY, maxY: groundY + 2.2 });
+}
+
 function buildMapDecorations() {
     [[-28,-24],[-15,31],[24,25],[39,-12],[-42,8],[-4,-40],[46,20],[9,42]].forEach(([x,z]) => addTree(x,z));
     [[-20,-8],[18,-26],[31,6],[-35,-18],[-38,28],[12,30],[-8,26],[42,-28],[28,38]].forEach(([x,z],i) => addRock(x,z,0.7+(i%3)*0.18));
@@ -695,13 +829,19 @@ function buildMapDecorations() {
     [[-18,-34],[35,-35],[-43,-5],[42,27]].forEach(([x,z]) => addRuin(x,z));
 }
 buildMapDecorations();
+addHut(55, 45);
+addHut(-58, -45, decorMaterials.hutTrim);
+addHill(70, 0, 1);
+addHill(0, -70, 0.82);
+addQuestBoard();
 
 const pickables = [];
 function spawnItem(type) {
-    const pt = spawnPoints[Math.floor(Math.random() * spawnPoints.length)];
+    const candidates = type === 'clover' ? landSpawnPoints : (type === 'seashell' ? beachSpawnPoints : spawnPoints);
+    if (candidates.length === 0) return;
+    const pt = candidates[Math.floor(Math.random() * candidates.length)];
     let mesh;
     if (type === 'clover') {
-        if (pt.isSand) return spawnItem(type);
         const group = new THREE.Group();
         const mat = new THREE.MeshLambertMaterial({ color: 0x32CD32, emissive: 0x114411 });
         const geo = new THREE.SphereGeometry(0.25, 8, 8);
@@ -717,7 +857,6 @@ function spawnItem(type) {
         mesh = group;
         mesh.position.set(pt.x, pt.y + 0.8, pt.z);
     } else if (type === 'seashell') {
-        if (!pt.isSand) return spawnItem(type);
         mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.25), new THREE.MeshLambertMaterial({ color: 0xFFC0CB, emissive: 0x331122 }));
         mesh.scale.set(1, 0.6, 1);
         mesh.position.set(pt.x, pt.y + 0.6, pt.z);
@@ -779,6 +918,11 @@ let buffSeashell = 1, seashellTimer = 0;
 let buffPotionSpeed = 1, potionSpeedTimer = 0;
 let adminLuckMult = 1;
 let buffGrandLuck = 1;
+let globalLuckMult = 1;
+let globalLuckExpiresAt = 0;
+let lastGlobalLuckIssuedAt = 0;
+let lastGlobalLuckEventId = '';
+let questProgress = createInitialQuestProgress();
 
 const ROULETTE_ITEM_WIDTH = 150;
 const ROLL_DURATION_MS = 1500;
@@ -801,7 +945,8 @@ function saveGame() {
             adminLuckMult,
             craftables,
             ownedGloves,
-            equippedGlove
+            equippedGlove,
+            questProgress
         }));
     } catch (error) {
         console.warn('Could not save game:', error);
@@ -832,6 +977,7 @@ function loadGame() {
         if (data.craftables && typeof data.craftables === 'object') Object.keys(craftables).forEach(k => craftables[k] = Number.isFinite(data.craftables[k]) ? Math.max(0, data.craftables[k]) : 0);
         ownedGloves = Array.isArray(data.ownedGloves) ? data.ownedGloves.filter(k => GLOVES[k]) : [];
         equippedGlove = GLOVES[data.equippedGlove] ? data.equippedGlove : 'none';
+        questProgress = normalizeQuestProgress(data.questProgress);
         if (data.auraFilters && typeof data.auraFilters === 'object') {
             AURAS.forEach(aura => {
                 auraFilters[aura.name] = data.auraFilters[aura.name] === true;
@@ -1669,7 +1815,8 @@ function startRoll() {
 
     const grandLuckThisRoll = buffGrandLuck;
     buffGrandLuck = 1; // consumed: one roll only
-    const currentLuck = buffClover * buffPotionLuck * grandLuckThisRoll * adminLuckMult * (GLOVES[equippedGlove]?.luck || 1);
+    expireGlobalLuckIfNeeded();
+    const currentLuck = buffClover * buffPotionLuck * grandLuckThisRoll * adminLuckMult * globalLuckMult * (GLOVES[equippedGlove]?.luck || 1);
     const currentSpeed = buffSeashell * buffPotionSpeed * (GLOVES[equippedGlove]?.speed || 1);
 
     // Treat each displayed "1 in N" value as an exact base probability.
@@ -2014,8 +2161,54 @@ function toggleModal(id) {
         if (id === 'trade-ui') { updateTradeUI(); renderCraftUI(); }
         if (id === 'glove-ui') renderGloveUI();
         if (id === 'filter-ui') renderFilterUI();
+        if (id === 'quest-ui') renderQuestUI();
     }
 }
+
+function renderQuestUI() {
+    byId('quest-roll-progress').textContent = `${questProgress.rolls} / ${FIRST_STEPS_TARGETS.rolls}`;
+    byId('quest-clover-progress').textContent = `${questProgress.clovers} / ${FIRST_STEPS_TARGETS.clovers}`;
+    const complete = isFirstStepsComplete(questProgress);
+    const status = byId('quest-status');
+    const claimButton = byId('quest-claim-button') as HTMLButtonElement;
+    if (questProgress.claimed) {
+        status.textContent = 'Quest claimed. Your Luck Potion is in the Items tab.';
+        claimButton.textContent = 'Reward Claimed';
+        claimButton.disabled = true;
+    } else if (complete) {
+        status.textContent = 'All objectives complete. Claim your reward: 1 Luck Potion.';
+        claimButton.textContent = 'Claim Luck Potion';
+        claimButton.disabled = false;
+    } else {
+        status.textContent = 'Reward: 1 Luck Potion. Progress saves automatically.';
+        claimButton.textContent = 'Claim Luck Potion';
+        claimButton.disabled = true;
+    }
+}
+
+function updateQuestProgress(objective: 'rolls' | 'clovers') {
+    if (!advanceQuestProgress(questProgress, objective)) return;
+    saveGame();
+    if (byId('quest-ui').style.display === 'flex') renderQuestUI();
+}
+
+function claimQuestReward() {
+    if (questProgress.claimed || !isFirstStepsComplete(questProgress)) return;
+    questProgress.claimed = true;
+    potions.luck++;
+    playPickup('potion_luck');
+    saveGame();
+    renderInventory();
+    renderQuestUI();
+    addChatMsg('📜 Wayfinder quest completed! You received a <b style="color:#32CD32;">Luck Potion</b>.', 'system', 9000);
+}
+
+byId('quest-claim-button').addEventListener('click', claimQuestReward);
+byId('quest-close-button').addEventListener('click', () => toggleModal('quest-ui'));
+byId('quest-open-button').addEventListener('click', (event: Event) => {
+    event.stopPropagation();
+    toggleModal('quest-ui');
+});
 
 function renderInventory() {
     const list = byId('inv-list');
@@ -2193,11 +2386,13 @@ const DASH_COOLDOWN = 1.15;
 let dashCooldown = 0;
 let nearNPC = false;
 let nearGloveNPC = false;
+let nearQuestBoard = false;
 
 byId('ui').addEventListener('click', () => {
     if (!gameStarted) {
         gameStarted = true;
         byId('music-btn').style.display = 'block';
+        byId('quest-open-button').style.display = 'block';
         startMusic();
         chatContainer.style.display = 'none';
         addChatMsg('🎮 Welcome! Press <b>Enter</b> to chat.', 'system', 15000);
@@ -2247,7 +2442,9 @@ document.addEventListener('keydown', e => {
     if (e.code === 'KeyT' && document.pointerLockElement) toggleAutoRoll();
     if (e.code === 'KeyI' && gameStarted) toggleModal('inventory-ui');
     if (e.code === 'KeyF' && gameStarted) toggleModal('filter-ui');
-    if (e.code === 'KeyE' && gameStarted && nearNPC) toggleModal(nearGloveNPC ? 'glove-ui' : 'trade-ui');
+    const anyModalOpen = Array.from(document.querySelectorAll<HTMLElement>('.modal-ui')).some(m => m.style.display === 'flex');
+    if (e.code === 'KeyE' && gameStarted && !anyModalOpen && nearQuestBoard) toggleModal('quest-ui');
+    else if (e.code === 'KeyE' && gameStarted && !anyModalOpen && nearNPC) toggleModal(nearGloveNPC ? 'glove-ui' : 'trade-ui');
 });
 
 document.addEventListener('keyup', e => {
@@ -2260,6 +2457,7 @@ document.addEventListener('keyup', e => {
 
 let lastPickupSoundTime = {};
 let prevTime = performance.now();
+let lastHudUpdate = 0;
 function animate() {
     requestAnimationFrame(animate);
     const time = performance.now();
@@ -2286,7 +2484,8 @@ function animate() {
         avatarBones.rightLeg.rotation.x *= 0.8;
     }
 
-    const currentLuck = buffClover * buffPotionLuck * adminLuckMult * (GLOVES[equippedGlove]?.luck || 1);
+    expireGlobalLuckIfNeeded();
+    const currentLuck = buffClover * buffPotionLuck * adminLuckMult * globalLuckMult * (GLOVES[equippedGlove]?.luck || 1);
     const currentSpeed = buffSeashell * buffPotionSpeed * (GLOVES[equippedGlove]?.speed || 1);
     walkSpeed = Math.min(WALK_SPEED_CAP, walkSpeed + WALK_SPEED_RAMP * delta);
     dashCooldown = Math.max(0, dashCooldown - delta);
@@ -2346,15 +2545,21 @@ function animate() {
     if (seashellTimer > 0) { seashellTimer -= delta; if (seashellTimer <= 0) buffSeashell = 1; }
     if (potionSpeedTimer > 0) { potionSpeedTimer -= delta; if (potionSpeedTimer <= 0) buffPotionSpeed = 1; }
 
-    let luckSecs = Math.max(cloverTimer, potionLuckTimer);
-    htmlLuckStatus.innerText = `LUCK: x${currentLuck.toFixed(2)} ${luckSecs > 0 ? '('+Math.ceil(luckSecs)+'s)' : ''}`;
-    htmlLuckStatus.style.color = currentLuck >= 5 ? '#FFD700' : (currentLuck > 1 ? '#32CD32' : '#ffffff');
-    htmlLuckStatus.style.boxShadow = currentLuck > 1 ? `0 0 10px ${htmlLuckStatus.style.color}` : 'none';
+    if (time - lastHudUpdate >= 100) {
+        lastHudUpdate = time;
+        const globalSecs = globalLuckExpiresAt > 0 ? Math.max(0, Math.ceil((globalLuckExpiresAt - Date.now()) / 1000)) : 0;
+        if (globalSecs === 0 && globalLuckMult > 1) { globalLuckMult = 1; globalLuckExpiresAt = 0; }
+        const luckSecs = Math.max(cloverTimer, potionLuckTimer, globalSecs);
+        const globalLabel = globalLuckMult > 1 ? ` · GLOBAL ×${globalLuckMult} (${globalSecs}s)` : '';
+        htmlLuckStatus.innerText = `LUCK: x${currentLuck.toFixed(2)}${globalLabel} ${luckSecs > 0 ? '('+Math.ceil(luckSecs)+'s)' : ''}`;
+        htmlLuckStatus.style.color = currentLuck >= 5 ? '#FFD700' : (currentLuck > 1 ? '#32CD32' : '#ffffff');
+        htmlLuckStatus.style.boxShadow = currentLuck > 1 ? `0 0 10px ${htmlLuckStatus.style.color}` : 'none';
 
-    let speedSecs = Math.max(seashellTimer, potionSpeedTimer);
-    htmlSpeedStatus.innerText = `SPEED: ${walkSpeed.toFixed(1)}/${WALK_SPEED_CAP} ×${currentSpeed.toFixed(2)} ${speedSecs > 0 ? '('+Math.ceil(speedSecs)+'s)' : ''}`;
-    htmlSpeedStatus.style.color = currentSpeed > 1 ? '#FFC0CB' : '#ffffff';
-    htmlSpeedStatus.style.boxShadow = currentSpeed > 1 ? '0 0 10px #FFC0CB' : 'none';
+        const speedSecs = Math.max(seashellTimer, potionSpeedTimer);
+        htmlSpeedStatus.innerText = `SPEED: ${walkSpeed.toFixed(1)}/${WALK_SPEED_CAP} ×${currentSpeed.toFixed(2)} ${speedSecs > 0 ? '('+Math.ceil(speedSecs)+'s)' : ''}`;
+        htmlSpeedStatus.style.color = currentSpeed > 1 ? '#FFC0CB' : '#ffffff';
+        htmlSpeedStatus.style.boxShadow = currentSpeed > 1 ? '0 0 10px #FFC0CB' : 'none';
+    }
 
     mapDecorations.forEach((decoration, index) => {
         if (decoration.userData.crystal) {
@@ -2390,6 +2595,7 @@ function animate() {
                 } else if (p.type === 'potion_speed') {
                     p.respawnTimer = 300; potions.speed++;
                 }
+                if (p.type === 'clover') updateQuestProgress('clovers');
                 saveGame();
             }
         } else {
@@ -2406,9 +2612,9 @@ function animate() {
                     if (p.isGolden && !l) p.mesh.add(new THREE.PointLight(0xFFD700, 1, 3));
                     else if (!p.isGolden && l) p.mesh.remove(l);
                 }
-                let pt;
-                do { pt = spawnPoints[Math.floor(Math.random() * spawnPoints.length)]; } 
-                while ((p.type === 'seashell' && !pt.isSand) || (p.type === 'clover' && pt.isSand));
+                const candidates = p.type === 'clover' ? landSpawnPoints : (p.type === 'seashell' ? beachSpawnPoints : spawnPoints);
+                const pt = candidates[Math.floor(Math.random() * candidates.length)] || spawnPoints[0];
+                if (!pt) return;
                 let yOff = p.type === 'clover' ? 0.8 : (p.type === 'seashell' ? 0.6 : 0.5);
                 p.mesh.position.set(pt.x, pt.y + yOff, pt.z);
                 p.baseY = pt.y + yOff;
@@ -2418,10 +2624,12 @@ function animate() {
 
     const distToNPC = playerGroup.position.distanceTo(npcGroup.position);
     const distToGloveNPC = playerGroup.position.distanceTo(gloveNpcGroup.position);
+    const distToQuestBoard = playerGroup.position.distanceTo(questBoardGroup.position);
     nearNPC = distToNPC < 7 || distToGloveNPC < 7;
     nearGloveNPC = distToGloveNPC < 7;
-    interactionPrompt.innerText = nearGloveNPC ? '[E] Craft Gloves' : '[E] Trade';
-    interactionPrompt.style.display = nearNPC && document.pointerLockElement ? 'block' : 'none';
+    nearQuestBoard = distToQuestBoard < 5;
+    interactionPrompt.innerText = nearQuestBoard ? '[E] View quests' : (nearGloveNPC ? '[E] Craft Gloves' : '[E] Trade');
+    interactionPrompt.style.display = (nearNPC || nearQuestBoard) && document.pointerLockElement ? 'block' : 'none';
 
     velocity.x -= velocity.x * 7.5 * delta;
     velocity.z -= velocity.z * 7.5 * delta;
@@ -2521,7 +2729,7 @@ function animate() {
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    resizeRenderer();
 });
 
 animate();
@@ -2718,12 +2926,89 @@ function resetAdminLuck() {
     saveGame();
 }
 
+function expireGlobalLuckIfNeeded() {
+    if (globalLuckMult > 1 && globalLuckExpiresAt > 0 && Date.now() >= globalLuckExpiresAt) {
+        globalLuckMult = 1;
+        globalLuckExpiresAt = 0;
+    }
+}
+
+function applyGlobalLuckState(state: any) {
+    if (!state || state.version !== 1 || typeof state.eventId !== 'string' || state.eventId.length > 80 ||
+        !Number.isFinite(state.issuedAt) || !Number.isFinite(state.multiplier) || !Number.isFinite(state.expiresAt)) return;
+    if (state.issuedAt > Date.now() + 60000 || state.expiresAt - state.issuedAt > 60 * 60 * 1000) return;
+    if (state.issuedAt < lastGlobalLuckIssuedAt ||
+        (state.issuedAt === lastGlobalLuckIssuedAt && state.eventId === lastGlobalLuckEventId)) return;
+    if (state.multiplier < 1 || state.multiplier > 10000 || state.expiresAt < state.issuedAt) return;
+    lastGlobalLuckIssuedAt = state.issuedAt;
+    lastGlobalLuckEventId = String(state.eventId || '');
+    if (state.multiplier <= 1 || state.expiresAt <= Date.now()) {
+        globalLuckMult = 1;
+        globalLuckExpiresAt = 0;
+        addChatMsg('🌍 Global luck is now back to ×1.', 'system', 7000);
+    } else {
+        globalLuckMult = Math.floor(state.multiplier);
+        globalLuckExpiresAt = state.expiresAt;
+        const minutes = Math.max(1, Math.ceil((state.expiresAt - Date.now()) / 60000));
+        addChatMsg(`🌍 Global luck ×${globalLuckMult} activated for online players (${minutes} min).`, 'system', 10000);
+    }
+}
+
+async function sendGlobalLuck(action: 'activate' | 'reset') {
+    const keyInput = byId('global-luck-key') as HTMLInputElement;
+    const message = byId('global-luck-message');
+    const applyButton = byId('global-luck-apply') as HTMLButtonElement;
+    const resetButton = byId('global-luck-reset') as HTMLButtonElement;
+    const key = keyInput.value;
+    if (!key) { message.textContent = 'Enter the Vercel global-luck admin key first.'; return; }
+
+    let payload: any = { action };
+    if (action === 'activate') {
+        const multiplier = Number(byId('global-luck-multiplier').value);
+        const durationMinutes = Number(byId('global-luck-duration').value);
+        if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 10000) {
+            message.textContent = 'Multiplier must be a whole number from 1 to 10,000.'; return;
+        }
+        if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 60) {
+            message.textContent = 'Duration must be a whole number from 1 to 60 minutes.'; return;
+        }
+        payload = { action, multiplier, durationMinutes };
+    }
+
+    applyButton.disabled = true;
+    resetButton.disabled = true;
+    message.textContent = action === 'reset' ? 'Resetting global luck…' : 'Granting luck to online players…';
+    try {
+        const response = await fetch('/api/global-luck', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+            body: JSON.stringify(payload)
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result?.error || `Server returned ${response.status}.`);
+        applyGlobalLuckState(result.state);
+        keyInput.value = '';
+        message.textContent = action === 'reset'
+            ? 'Global luck reset for connected players.'
+            : `Global ×${result.state.multiplier} granted for ${Math.ceil((result.state.expiresAt - Date.now()) / 60000)} minute(s).`;
+    } catch (error) {
+        message.textContent = error instanceof Error ? error.message : 'Could not reach the global-luck service.';
+    } finally {
+        applyButton.disabled = false;
+        resetButton.disabled = false;
+    }
+}
+
+byId('global-luck-apply').addEventListener('click', () => sendGlobalLuck('activate'));
+byId('global-luck-reset').addEventListener('click', () => sendGlobalLuck('reset'));
+
 document.addEventListener('keydown', e => {
     if (e.code === 'Escape' && adminUI.style.display === 'flex') closeAdmin();
 });
 
 rollEvent.addEventListener('roll', (event: Event) => {
     const e = event as CustomEvent;
+    updateQuestProgress('rolls');
     chatRollResult(e.detail.aura);
     if (!chatOpen) {
         chatContainer.style.display = 'flex';
@@ -2752,7 +3037,7 @@ Object.assign(window, {
     tradeGrandLuck: window.tradeGrandLuck, tradeLuck: window.tradeLuck, tradeSpeed: window.tradeSpeed
 });
 
-initAblyRealtime({ addChatMsg, escapeHtml, setAblyStatus, playerGroup, updateRemotePlayer, removeRemotePlayer, publishPlayerPosition }).catch((error) => {
+initAblyRealtime({ addChatMsg, escapeHtml, setAblyStatus, playerGroup, updateRemotePlayer, removeRemotePlayer, publishPlayerPosition, onGlobalLuckState: applyGlobalLuckState }).catch((error) => {
     console.error('Ably chat initialization failed', error);
     setAblyStatus('CHAT: unavailable', '#e88989');
 });
