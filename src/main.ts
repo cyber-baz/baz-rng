@@ -606,6 +606,9 @@ scene.add(gloveNpcGroup);
  *  NIGHT ISLAND DECORATIONS
  * ============================================================ */
 const mapDecorations = [];
+const solidMapColliders: Array<{ x: number; z: number; radius: number; minY: number; maxY: number }> = [];
+const PLAYER_COLLIDER_RADIUS = 0.42;
+const PLAYER_COLLIDER_HEIGHT = 1.8;
 const decorMaterials = {
     trunk: new THREE.MeshLambertMaterial({ color: 0x241a2b, emissive: 0x08050c }),
     leaf: new THREE.MeshLambertMaterial({ color: 0x183d45, emissive: 0x07151b }),
@@ -632,6 +635,7 @@ function addTree(x, z) {
     crown.position.y = 2.45;
     tree.add(trunk, crown);
     addDecoration(tree, x, z, y);
+    solidMapColliders.push({ x, z, radius: 0.42, minY: y, maxY: y + 1.8 });
 }
 
 function addRock(x, z, scale = 1) {
@@ -641,6 +645,7 @@ function addRock(x, z, scale = 1) {
     rock.scale.set(scale * 1.35, scale * 0.75, scale);
     rock.rotation.set(Math.random(), Math.random(), Math.random());
     addDecoration(rock, x, z, y + 0.3 * scale);
+    solidMapColliders.push({ x, z, radius: 0.72 * scale, minY: y, maxY: y + 0.9 * scale });
 }
 
 function addCrystalCluster(x, z) {
@@ -656,6 +661,7 @@ function addCrystalCluster(x, z) {
     }
     cluster.userData.crystal = true;
     addDecoration(cluster, x, z, y);
+    solidMapColliders.push({ x, z, radius: 0.62, minY: y, maxY: y + 1.55 });
 }
 
 function addRuin(x, z) {
@@ -667,6 +673,13 @@ function addRuin(x, z) {
         pillar.position.set((i - 1) * 1.2, pillar.geometry.parameters.height / 2, (i === 1 ? 0.25 : -0.15));
         pillar.rotation.y = (i - 1) * 0.12;
         ruin.add(pillar);
+        solidMapColliders.push({
+            x: x + (i - 1) * 1.2,
+            z: z + (i === 1 ? 0.25 : -0.15),
+            radius: 0.44,
+            minY: y,
+            maxY: y + pillar.geometry.parameters.height
+        });
     }
     const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), decorMaterials.gold);
     lantern.position.y = 2.3;
@@ -736,6 +749,7 @@ for (let i = 0; i < 3; i++) spawnItem('potion_speed');
 
 
 let inventory = [];
+let activeInventoryTab: 'auras' | 'items' = 'auras';
 let potions = { luck: 0, speed: 0, grandLuck: 0 };
 let auraFilters = {};
 AURAS.forEach(a => auraFilters[a.name] = false);
@@ -1205,13 +1219,117 @@ function playCutsceneOmega(aura, callback) {
     }, 5000);
 }
 
+/** Aura-colored starburst reveal for the latest ultra-rare aura tiers. */
+function playCutsceneAscendant(aura, callback) {
+    rouletteContainer.style.display = 'none';
+    htmlAuraName.style.display = 'none';
+    htmlAuraChance.innerText = '';
+
+    const overlay = byId('cutscene-ascendant');
+    const canvas = byId('ascendant-canvas') as HTMLCanvasElement;
+    const textEl = byId('ascendant-text');
+    const title = textEl.querySelector('h1') as HTMLElement;
+    const subtitle = textEl.querySelector('p') as HTMLElement;
+    const color = new THREE.Color(aura.color);
+    const rgb = `${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)}`;
+    const resize = () => {
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(window.innerWidth * ratio);
+        canvas.height = Math.round(window.innerHeight * ratio);
+        canvas.style.width = `${window.innerWidth}px`;
+        canvas.style.height = `${window.innerHeight}px`;
+    };
+    resize();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { playCutsceneClassic(aura, callback); return; }
+    ctx.scale(canvas.width / window.innerWidth, canvas.height / window.innerHeight);
+    title.textContent = aura.name;
+    title.style.color = aura.hex;
+    title.style.textShadow = `0 0 18px ${aura.hex}, 0 0 48px ${aura.hex}, 0 0 100px rgba(${rgb},.75)`;
+    subtitle.textContent = `1 in ${aura.chance.toLocaleString()}  ·  ASCENDANT`;
+    subtitle.style.color = aura.hex;
+    subtitle.style.textShadow = `0 0 18px ${aura.hex}`;
+    overlay.style.display = 'flex';
+    overlay.style.opacity = '1';
+    overlay.style.transition = 'none';
+    textEl.style.opacity = '0';
+    textEl.style.transform = 'scale(.78)';
+    playCutsceneFanfare(aura);
+
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    const maxRadius = Math.hypot(window.innerWidth, window.innerHeight) * 0.72;
+    const particles = Array.from({ length: 190 }, (_, i) => ({
+        angle: (i / 190) * Math.PI * 2,
+        speed: 2.5 + (i % 11) * 0.62,
+        offset: (i * 37) % 150,
+        size: 1.2 + (i % 5) * 0.65,
+        spin: (i % 2 ? 1 : -1)
+    }));
+    let frame = 0;
+    let animId = 0;
+    function drawAscendant() {
+        ctx.fillStyle = 'rgba(2,3,10,.22)';
+        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+        const pulse = 0.75 + Math.sin(frame * 0.055) * 0.18;
+        const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 300 * pulse);
+        glow.addColorStop(0, `rgba(${rgb},.8)`);
+        glow.addColorStop(.24, `rgba(${rgb},.34)`);
+        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath(); ctx.arc(cx, cy, 300 * pulse, 0, Math.PI * 2); ctx.fill();
+
+        for (let i = 0; i < 4; i++) {
+            const radius = ((frame * (5 + i * 1.7) + i * maxRadius / 4) % maxRadius);
+            const alpha = Math.max(0, 1 - radius / maxRadius);
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(${rgb},${alpha * .75})`;
+            ctx.lineWidth = 1.5 + alpha * 4;
+            ctx.shadowColor = aura.hex; ctx.shadowBlur = 18 * alpha; ctx.stroke(); ctx.shadowBlur = 0;
+        }
+        particles.forEach((particle, i) => {
+            const distance = (particle.offset + frame * particle.speed) % maxRadius;
+            const angle = particle.angle + frame * 0.002 * particle.spin;
+            const x = cx + Math.cos(angle) * distance;
+            const y = cy + Math.sin(angle) * distance;
+            const alpha = Math.max(0, 1 - distance / maxRadius);
+            ctx.beginPath(); ctx.arc(x, y, particle.size * alpha, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${rgb},${alpha})`;
+            ctx.shadowColor = aura.hex; ctx.shadowBlur = 12 * alpha; ctx.fill(); ctx.shadowBlur = 0;
+            if (i % 9 === 0 && alpha > .15) {
+                ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(cx + Math.cos(angle) * (distance + 22), cy + Math.sin(angle) * (distance + 22));
+                ctx.strokeStyle = `rgba(${rgb},${alpha * .45})`; ctx.lineWidth = 1; ctx.stroke();
+            }
+        });
+        frame++;
+        if (frame < 240) animId = requestAnimationFrame(drawAscendant);
+    }
+    drawAscendant();
+    setTimeout(() => { textEl.style.opacity = '1'; textEl.style.transform = 'scale(1)'; }, 1150);
+    setTimeout(() => {
+        cancelAnimationFrame(animId);
+        overlay.style.transition = 'opacity .9s ease';
+        overlay.style.opacity = '0';
+        callback();
+        setTimeout(() => {
+            overlay.style.display = 'none';
+            overlay.style.opacity = '1';
+            overlay.style.transition = '';
+            textEl.style.opacity = '0';
+            textEl.style.transform = 'scale(.78)';
+        }, 900);
+    }, 4600);
+}
+
 /** Master cutscene dispatcher */
 function playCutscene(aura, callback) {
     rouletteContainer.style.display = 'none'; 
     htmlAuraName.style.display = 'none';
     htmlAuraChance.innerText = "";
     const type = aura.cutscene || 'classic';
-    if (type === 'void') playCutsceneVoid(aura, callback);
+    if (type === 'ascendant') playCutsceneAscendant(aura, callback);
+    else if (type === 'void') playCutsceneVoid(aura, callback);
     else if (type === 'supernova') playCutsceneSupernova(aura, callback);
     else if (type === 'omega') playCutsceneOmega(aura, callback);
     else if (type === 'eclipse') playCutsceneEclipse(aura, callback);
@@ -1657,6 +1775,37 @@ function addAuraPolish(aura) {
         sparkle.userData.orbitSpeed = 0.3 + Math.random() * 0.9;
         auraGroup.add(sparkle);
     }
+
+    const glow = new THREE.Mesh(
+        new THREE.SphereGeometry(coreSize * 1.9, 14, 14),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.11, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    glow.position.y = 0.6;
+    glow.userData.auraGlow = true;
+    auraGroup.add(glow);
+
+    const particleCount = aura.chance >= 25000 ? 56 : 28;
+    const particlePositions = new Float32Array(particleCount * 3);
+    const particleSeeds = Array.from({ length: particleCount }, (_, i) => ({
+        angle: (i / particleCount) * Math.PI * 2,
+        radius: 0.85 + (i % 7) * 0.16,
+        phase: (i * 2.399963) % (Math.PI * 2),
+        speed: 0.45 + (i % 5) * 0.14,
+        height: -0.1 + (i % 9) * 0.18
+    }));
+    particleSeeds.forEach((particle, i) => {
+        particlePositions[i * 3] = Math.cos(particle.angle) * particle.radius;
+        particlePositions[i * 3 + 1] = 0.6 + particle.height;
+        particlePositions[i * 3 + 2] = Math.sin(particle.angle) * particle.radius;
+    });
+    const particleGeometry = new THREE.BufferGeometry();
+    particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+    const particlePoints = new THREE.Points(particleGeometry, new THREE.PointsMaterial({
+        color: col, size: aura.chance >= 25000 ? 0.13 : 0.095, transparent: true,
+        opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true
+    }));
+    particlePoints.userData.auraParticles = particleSeeds;
+    auraGroup.add(particlePoints);
 }
 
 function applyAuraVisuals(aura) {
@@ -1870,6 +2019,7 @@ function toggleModal(id) {
 
 function renderInventory() {
     const list = byId('inv-list');
+    setInventoryTab(activeInventoryTab, false);
     byId('inv-count').innerText = inventory.length;
     list.innerHTML = renderAuraList(inventory, equippedAura);
     byId('qty-luck-pot').innerText = potions.luck;
@@ -1887,12 +2037,34 @@ function renderInventory() {
             <button class="btn-action" onclick="useCraftable('${key}')" ${craftables[key] <= 0 ? 'disabled' : ''}>Use</button></div>`).join('');
     }
 }
+function setInventoryTab(tab: 'auras' | 'items', playSound = true) {
+    if (tab !== 'auras' && tab !== 'items') return;
+    activeInventoryTab = tab;
+    const aurasTab = byId('inventory-tab-auras');
+    const itemsTab = byId('inventory-tab-items');
+    const aurasPanel = byId('inventory-panel-auras');
+    const itemsPanel = byId('inventory-panel-items');
+    aurasTab.setAttribute('aria-selected', String(tab === 'auras'));
+    itemsTab.setAttribute('aria-selected', String(tab === 'items'));
+    aurasPanel.hidden = tab !== 'auras';
+    itemsPanel.hidden = tab !== 'items';
+    if (playSound) playUIClick();
+}
+(window as any).setInventoryTab = setInventoryTab;
 window.equipItem = (i) => { if (!inventory[i]) return; playUIClick(); autoEquipEnabled = false; applyAuraVisuals(inventory[i]); updateHUD(inventory[i]); renderInventory(); saveGame(); };
 window.deleteItem = (i) => {
+    const item = inventory[i];
+    if (!item) return;
     playUIClick();
-    if(inventory[i] === equippedAura) { autoEquipEnabled = true; applyAuraVisuals(AURAS[AURAS.length-1]); updateHUD(AURAS[AURAS.length-1]); }
-    if (!inventory[i]) return;
     inventory.splice(i, 1); renderInventory(); updateTradeUI(); saveGame();
+    if (item === equippedAura && !inventory.includes(item)) {
+        const fallback = AURAS[AURAS.length - 1];
+        autoEquipEnabled = true;
+        applyAuraVisuals(fallback);
+        updateHUD(fallback);
+        renderInventory();
+        saveGame();
+    }
 };
 window.usePotion = (type) => {
     if (potions[type] > 0) {
@@ -2012,9 +2184,9 @@ let pitch = 0, yaw = 0;
 const keys = { w: false, a: false, s: false, d: false, space: false };
 const velocity = new THREE.Vector3();
 let canJump = false;
-let walkSpeed = 3.2;
-const WALK_SPEED_CAP = 8.5;
-const WALK_SPEED_RAMP = 0.55;
+let walkSpeed = 4.0;
+const WALK_SPEED_CAP = 10.5;
+const WALK_SPEED_RAMP = 0.8;
 const MAX_STEP_HEIGHT = 0.42;
 const DASH_SPEED = 13;
 const DASH_COOLDOWN = 1.15;
@@ -2134,6 +2306,19 @@ function animate() {
             } else if (child.userData.auraHalo) {
                 child.rotation.z += equippedAura.speed * 0.6;
                 child.scale.setScalar(1 + Math.sin(time * 0.003) * 0.08);
+            } else if (child.userData.auraGlow) {
+                const pulse = 1 + Math.sin(time * 0.0025) * 0.12;
+                child.scale.setScalar(pulse);
+                child.material.opacity = 0.08 + (Math.sin(time * 0.003) + 1) * 0.035;
+            } else if (child.userData.auraParticles) {
+                const positions = child.geometry.attributes.position.array as Float32Array;
+                child.userData.auraParticles.forEach((particle, i) => {
+                    const angle = particle.angle + time * 0.00045 * particle.speed;
+                    positions[i * 3] = Math.cos(angle) * particle.radius;
+                    positions[i * 3 + 1] = 0.6 + particle.height + Math.sin(time * 0.002 + particle.phase) * 0.22;
+                    positions[i * 3 + 2] = Math.sin(angle) * particle.radius;
+                });
+                child.geometry.attributes.position.needsUpdate = true;
             }
         });
         if(equippedAura.style === 'complex' || equippedAura.style === 'divine' || equippedAura.style === 'supernova' || equippedAura.style === 'omega' || equippedAura.style === 'eclipse' || equippedAura.style === 'nebula' || equippedAura.style === 'genesis') {
@@ -2154,6 +2339,7 @@ function animate() {
         }
     }
     if (isRolling && auraGroup.children.length > 0) auraGroup.rotation.y += (0.4 * currentSpeed);
+    auraLight.intensity = equippedAura.chance > 1 ? 1.7 + (Math.sin(time * 0.003) + 1) * 0.25 : 0;
 
     if (cloverTimer > 0) { cloverTimer -= delta; if (cloverTimer <= 0) buffClover = 1; }
     if (potionLuckTimer > 0) { potionLuckTimer -= delta; if (potionLuckTimer <= 0) buffPotionLuck = 1; }
@@ -2253,13 +2439,46 @@ function animate() {
         const blend = 1 - Math.exp(-8 * delta);
         velocity.x += (targetX - velocity.x) * blend;
         velocity.z += (targetZ - velocity.z) * blend;
-        if (keys.space && canJump) { velocity.y = 12.0; canJump = false; }
+        if (keys.space && canJump) { velocity.y = 9.5; canJump = false; }
     }
 
     const previousX = playerGroup.position.x;
     const previousZ = playerGroup.position.z;
     playerGroup.position.addScaledVector(velocity, delta);
     playerGroup.rotation.y = yaw;
+
+    // Only explicitly registered solid map props block the local player.
+    // Resolve X/Z independently so the player can slide along a trunk or rock.
+    const overlapsSolid = (x: number, z: number) => solidMapColliders.some(collider => {
+        const verticalOverlap = playerGroup.position.y < collider.maxY &&
+            playerGroup.position.y + PLAYER_COLLIDER_HEIGHT > collider.minY;
+        if (!verticalOverlap) return false;
+        const minDistance = collider.radius + PLAYER_COLLIDER_RADIUS;
+        const dx = x - collider.x, dz = z - collider.z;
+        return dx * dx + dz * dz < minDistance * minDistance;
+    });
+    const proposedX = playerGroup.position.x;
+    const proposedZ = playerGroup.position.z;
+    const sweepSteps = Math.max(1, Math.ceil(Math.max(Math.abs(proposedX - previousX), Math.abs(proposedZ - previousZ)) / 0.25));
+    let safeX = previousX, safeZ = previousZ;
+    for (let step = 1; step <= sweepSteps; step++) {
+        const candidateX = previousX + (proposedX - previousX) * step / sweepSteps;
+        const candidateZ = previousZ + (proposedZ - previousZ) * step / sweepSteps;
+        if (!overlapsSolid(candidateX, candidateZ)) {
+            safeX = candidateX;
+            safeZ = candidateZ;
+            continue;
+        }
+        const blockX = overlapsSolid(candidateX, safeZ);
+        const blockZ = overlapsSolid(safeX, candidateZ);
+        if (!blockX) safeX = candidateX;
+        else velocity.x = 0;
+        if (!blockZ) safeZ = candidateZ;
+        else velocity.z = 0;
+        if (blockX && blockZ) break;
+    }
+    playerGroup.position.x = safeX;
+    playerGroup.position.z = safeZ;
 
     const gx = Math.round(playerGroup.position.x);
     const gz = Math.round(playerGroup.position.z);
@@ -2424,10 +2643,10 @@ function closeAdmin() {
 }
 
 function buildAdminUI() {
-    // Cutscene buttons — all auras that have a cutscene (chance >= 5000)
+    // Cutscene buttons — include explicitly eligible newer auras as well.
     const csGrid = byId('admin-cutscene-grid');
     csGrid.innerHTML = '';
-    AURAS.filter(a => a.chance >= 5000).forEach(aura => {
+    AURAS.filter(a => a.chance >= 5000 || a.cutsceneChance === true).forEach(aura => {
         const btn = document.createElement('button');
         btn.className = 'admin-cutscene-btn';
         btn.style.color = aura.hex;
