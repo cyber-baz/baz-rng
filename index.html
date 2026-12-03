@@ -178,6 +178,7 @@
     <button class="admin-close-btn" onclick="closeAdmin()">✕ Close Admin Panel</button>
 </div>
 
+<div id="players-online" style="position:absolute;top:14px;left:14px;z-index:8;padding:7px 11px;border:1px solid rgba(112,214,162,.35);border-radius:10px;background:rgba(0,0,0,.55);color:#70d6a2;font:600 13px Arial;pointer-events:none;">🟢 1 player online</div>
 <div id="hud">
     <div style="display:flex; gap: 10px;">
         <div id="auto-status" class="status-badge">AUTO: OFF</div>
@@ -833,6 +834,65 @@ auraLight.position.y = 1;
 playerGroup.add(auraLight);
 scene.add(playerGroup);
 playerGroup.position.set(0, 15, 5);
+
+// Remote player avatars are lightweight copies rendered locally from Ably presence.
+const remotePlayers = new Map();
+let playersChannel = null;
+let lastPresenceUpdate = 0;
+const playersOnlineLabel = document.getElementById('players-online');
+function makeRemoteAvatar(clientId) {
+    const group = new THREE.Group();
+    const hue = [...clientId].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7) % 360;
+    const shirt = new THREE.MeshLambertMaterial({ color: new THREE.Color(`hsl(${hue}, 65%, 52%)`) });
+    const skin = new THREE.MeshLambertMaterial({ color: 0xffdcb1 });
+    const pants = new THREE.MeshLambertMaterial({ color: 0x2c3e50 });
+    const addPart = (geometry, material, x, y, z) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.set(x,y,z); group.add(mesh); return mesh; };
+    addPart(new THREE.BoxGeometry(.5,.5,.5), skin, 0,1.35,0);
+    addPart(new THREE.BoxGeometry(.6,.7,.3), shirt, 0,.75,0);
+    addPart(new THREE.BoxGeometry(.23,.58,.23), skin, -.43,.75,0);
+    addPart(new THREE.BoxGeometry(.23,.58,.23), skin, .43,.75,0);
+    addPart(new THREE.BoxGeometry(.25,.42,.25), pants, -.15,.19,0);
+    addPart(new THREE.BoxGeometry(.25,.42,.25), pants, .15,.19,0);
+    const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 64;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.roundRect(4,5,248,54,14); ctx.fill();
+    ctx.font = 'bold 24px Arial'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    const label = clientId.startsWith('player-') ? `Player ${clientId.slice(-4)}` : clientId;
+    ctx.fillText(label.slice(0,18),128,40);
+    const texture = new THREE.CanvasTexture(canvas);
+    const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map:texture, transparent:true, depthTest:false }));
+    tag.position.y = 2.05; tag.scale.set(2.4,.6,1); group.add(tag);
+    group.userData.walkParts = group.children.slice(2,6);
+    scene.add(group); return group;
+}
+function updateRemotePlayer(member) {
+    if (!member || !member.clientId || member.clientId === getAnonymousClientId()) return;
+    const data = member.data || {};
+    if (![data.x,data.y,data.z].every(Number.isFinite)) return;
+    let avatar = remotePlayers.get(member.clientId);
+    if (!avatar) { avatar = makeRemoteAvatar(member.clientId); remotePlayers.set(member.clientId, avatar); }
+    const target = new THREE.Vector3(data.x,data.y,data.z);
+    avatar.position.lerp(target, .55);
+    if (Number.isFinite(data.yaw)) avatar.rotation.y = data.yaw;
+    avatar.userData.lastSeen = performance.now();
+    avatar.userData.moving = !!data.moving;
+    const count = remotePlayers.size + 1;
+    if (playersOnlineLabel) playersOnlineLabel.textContent = `🟢 ${count} player${count===1?'':'s'} online`;
+}
+function removeRemotePlayer(clientId) {
+    const avatar = remotePlayers.get(clientId); if (!avatar) return;
+    scene.remove(avatar);
+    avatar.traverse(obj => { if (obj.geometry) obj.geometry.dispose(); if (obj.material) { if (obj.material.map) obj.material.map.dispose(); obj.material.dispose(); } });
+    remotePlayers.delete(clientId);
+    if (playersOnlineLabel) { const count=remotePlayers.size+1; playersOnlineLabel.textContent=`🟢 ${count} player${count===1?'':'s'} online`; }
+}
+function publishPlayerPosition(force=false) {
+    if (!playersChannel || !playersChannel.presence || !gameStarted) return;
+    const now=performance.now(); if (!force && now-lastPresenceUpdate<100) return;
+    lastPresenceUpdate=now;
+    const data={x:playerGroup.position.x,y:playerGroup.position.y,z:playerGroup.position.z,yaw:playerGroup.rotation.y,moving:velocity.lengthSq()>.5};
+    playersChannel.presence.update(data).catch(err=>console.warn('Player position sync failed',err));
+}
+
 
 const npcGroup = new THREE.Group();
 const npcBody = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.2, 0.6), new THREE.MeshLambertMaterial({color: 0x8A2BE2}));
@@ -2558,6 +2618,13 @@ function animate() {
         playerGroup.position.z + camDist * Math.cos(yaw) * Math.cos(pitch)
     );
     camera.lookAt(playerGroup.position.x, playerGroup.position.y + 1, playerGroup.position.z);
+    publishPlayerPosition();
+    remotePlayers.forEach((avatar) => {
+        const phase = time * .012;
+        avatar.userData.walkParts.forEach((part, index) => {
+            part.rotation.x = avatar.userData.moving ? Math.sin(phase + index * Math.PI) * .35 : part.rotation.x * .82;
+        });
+    });
     renderer.render(scene, camera);
 }
 
@@ -2825,6 +2892,22 @@ async function initAblyChat() {
 
     await ablyRoom.attach();
     await ablyRoom.presence.enter({ status: 'exploring' });
+
+    // Separate Ably channel for live 3D player movement (10 updates/second).
+    playersChannel = pubsubDeviceClient.channels.get('bazs-rng-players');
+    playersChannel.presence.subscribe((presenceMessage) => {
+        const member = presenceMessage;
+        if (member.action === 'leave' || member.action === 'absent') removeRemotePlayer(member.clientId);
+        else updateRemotePlayer(member);
+    });
+    await playersChannel.attach();
+    const existingPlayers = await playersChannel.presence.get();
+    existingPlayers.forEach(updateRemotePlayer);
+    await playersChannel.presence.enter({
+        x: playerGroup.position.x, y: playerGroup.position.y, z: playerGroup.position.z,
+        yaw: playerGroup.rotation.y, moving: false
+    });
+    publishPlayerPosition(true);
 }
 
 initAblyChat().catch((error) => {
