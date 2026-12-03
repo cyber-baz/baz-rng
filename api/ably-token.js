@@ -4,6 +4,7 @@ const ROOM = 'bazs-rng-global';
 const CAPABILITY = JSON.stringify({
   [`${ROOM}::$chat`]: ['publish', 'subscribe', 'presence', 'history'],
   'bazs-rng-players': ['publish', 'subscribe', 'presence'],
+  'bazs-rng-global-luck': ['subscribe', 'history'],
 });
 
 function corsHeaders(origin) {
