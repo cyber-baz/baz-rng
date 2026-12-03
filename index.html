@@ -21,7 +21,7 @@
         #aura-name { font-size: 3em; font-weight: 900; margin: 0; text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 10px rgba(255,255,255,0.3); }
         #aura-chance { font-size: 1.2em; margin: 5px 0; font-weight: 300; }
         
-        .modal-ui { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -46%) scale(0.94); opacity: 0; width: 380px; max-height: 80vh; background: rgba(15, 15, 15, 0.95); color: white; padding: 25px; border-radius: 15px; display: none; flex-direction: column; z-index: 20; border: 1px solid #444; box-shadow: 0 0 30px rgba(0,0,0,0.8); pointer-events: auto; transition: transform 0.28s cubic-bezier(.2,.9,.2,1), opacity 0.28s ease; }
+        .modal-ui { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -46%) scale(0.94); opacity: 0; width: min(380px, calc(100vw - 28px)); max-height: 84vh; overflow-y: auto; overscroll-behavior: contain; background: rgba(15, 15, 15, 0.95); color: white; padding: 25px; border-radius: 15px; display: none; flex-direction: column; z-index: 20; border: 1px solid #444; box-shadow: 0 0 30px rgba(0,0,0,0.8); pointer-events: auto; transition: transform 0.28s cubic-bezier(.2,.9,.2,1), opacity 0.28s ease; }
         .modal-ui.open { transform: translate(-50%, -50%) scale(1); opacity: 1; }
         #trade-ui.open { animation: traderOpen 0.42s cubic-bezier(.2,1.3,.3,1); }
         #trade-ui.open .trade-item { animation: tradeItemIn 0.35s both; }
@@ -29,8 +29,15 @@
         #trade-ui.open .trade-item:nth-child(3) { animation-delay: 0.12s; }
         @keyframes traderOpen { 0% { box-shadow: 0 0 0 rgba(255,215,0,0); } 60% { box-shadow: 0 0 45px rgba(255,215,0,.25); } 100% { box-shadow: 0 0 30px rgba(0,0,0,.8); } }
         @keyframes tradeItemIn { from { opacity: 0; transform: translateX(-16px); } to { opacity: 1; transform: translateX(0); } }
+        .control-guide { display:inline-block; text-align:left; margin:2px auto 10px; padding:12px 16px; background:rgba(10,15,25,.78); border:1px solid rgba(160,190,230,.25); border-radius:10px; color:#dce5f2; font:13px/1.55 Arial,sans-serif; }
+        .control-guide p { margin:3px 0; }
+        kbd { padding:2px 5px; border:1px solid #667085; border-radius:4px; background:#202938; color:white; font:600 11px Arial,sans-serif; }
         .modal-header { margin:0 0 10px 0; border-bottom: 2px solid #444; padding-bottom: 10px; }
-        .scroll-list { overflow-y: auto; flex-grow: 1; margin: 15px 0; padding-right: 5px; max-height: 40vh; }
+        .scroll-list { overflow-y:auto; flex:0 1 auto; min-height:0; margin:10px 0 14px; padding:0 7px 0 0; max-height:30vh; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#64748b rgba(255,255,255,.06); }
+        .scroll-list::-webkit-scrollbar, .modal-ui::-webkit-scrollbar { width:8px; }
+        .scroll-list::-webkit-scrollbar-thumb, .modal-ui::-webkit-scrollbar-thumb { background:#64748b; border-radius:8px; }
+        .inventory-help { margin:-4px 0 6px; color:#aab4c4; font-size:.82em; line-height:1.4; }
+        .inventory-section-title { margin:10px 0 4px; color:#d8e0ef; font-size:.95em; }
         
         .inv-item, .trade-item { display: flex; justify-content: space-between; align-items: center; background: rgba(255, 255, 255, 0.05); margin-bottom: 8px; padding: 12px; border-radius: 8px; transition: 0.2s; }
         .inv-item:hover, .trade-item:hover { background: rgba(255, 255, 255, 0.1); }
@@ -137,8 +144,16 @@
 <div id="ui">
     <h1>BAZ'S RNG</h1>
     <p>Click anywhere to start</p>
-    <p><small><b>W A S D</b> - Move | <b>Space</b> - Jump</small></p>
-    <p><small><b>R</b> - Roll | <b>T</b> - Auto-Roll | <b>I</b> - Inventory | <b>F</b> - Filter | <b>Enter</b> - Chat</small></p>
+    <p><small>Click to start • Mouse to look around</small></p>
+    <div class="control-guide" aria-label="Game controls">
+        <b>CONTROLS</b>
+        <p><kbd>W A S D</kbd> Move <span>·</span> <kbd>Space</kbd> Jump</p>
+        <p><kbd>Shift</kbd> Dash <span>·</span> <kbd>Mouse</kbd> Look</p>
+        <p><kbd>R</kbd> Roll <span>·</span> <kbd>T</kbd> Auto-roll</p>
+        <p><kbd>I</kbd> Inventory <span>·</span> <kbd>F</kbd> Aura filter</p>
+        <p><kbd>E</kbd> Trade / gloves (near an NPC)</p>
+        <p><kbd>Enter</kbd> Chat <span>·</span> <kbd>Esc</kbd> Close admin panel</p>
+    </div>
 </div>
 
 <button id="music-btn" style="display:none;" onclick="toggleMusic()">🎵 Music: ON</button>
@@ -164,6 +179,11 @@
     <div class="admin-section">
         <h3>✨ Force Equip Aura</h3>
         <div id="admin-aura-grid" class="admin-aura-grid"></div>
+    </div>
+    <div class="admin-section">
+        <h3>🧤 Give / Equip Gloves</h3>
+        <p style="font-size:.8em;color:#aaa;margin:0 0 8px;">Adds the glove to your collection and equips it immediately.</p>
+        <div id="admin-glove-grid" class="admin-aura-grid"></div>
     </div>
     <div class="admin-section">
         <h3>🍀 Luck Multiplier</h3>
@@ -197,9 +217,10 @@
 
 <div id="inventory-ui" class="modal-ui">
     <h2 class="modal-header">Inventory (<span id="inv-count">0</span>/<span id="inv-max">15</span>)</h2>
+    <p class="inventory-help">Collected auras. Equip one to wear its effect; delete extras when you need space.</p>
     <div id="inv-list" class="scroll-list"></div>
     
-    <h3 class="modal-header" style="font-size: 1.1em; margin-top: 10px;">Potions</h3>
+    <h3 class="modal-header inventory-section-title">Potions <small>(use to activate)</small></h3>
     <div style="display: flex; flex-direction: column; gap: 8px;">
         <div class="inv-item">
             <span style="color:#32CD32; font-weight:bold;">Luck Potion (x<span id="qty-luck-pot">0</span>)</span>
@@ -214,7 +235,7 @@
             <button class="btn-action" id="btn-use-grandluck" onclick="usePotion('grandLuck')">Use</button>
         </div>
     </div>
-    <h3 class="modal-header" style="font-size:1.1em;margin-top:12px;color:#9c8cff;">Crafted Items</h3>
+    <h3 class="modal-header inventory-section-title" style="color:#9c8cff;">Crafted Items <small>(use to consume)</small></h3>
     <div id="crafted-list" style="display:flex;flex-direction:column;gap:7px;"></div>
     <button onclick="toggleModal('inventory-ui')" class="close-btn">Close [I]</button>
 </div>
@@ -2225,12 +2246,12 @@ function renderInventory() {
     const list = document.getElementById('inv-list');
     document.getElementById('inv-count').innerText = inventory.length;
     if (inventory.length === 0) {
-        list.innerHTML = '<p style="text-align:center; color:#888;">Empty</p>';
+        list.innerHTML = '<p style="text-align:center; color:#aab4c4; padding:12px;">No auras yet. Roll with R to find some!</p>';
     } else {
         let htmlStr = '';
         inventory.forEach((item, i) => {
             const isEq = equippedAura === item;
-            htmlStr += `<div class="inv-item"><span style="color:${item.hex}; font-weight:bold;">${item.name}</span><div><button class="btn-action btn-equip" onclick="equipItem(${i})" ${isEq?'disabled':''}>${isEq?'Equipped':'Equip'}</button><button class="btn-action btn-delete" onclick="deleteItem(${i})">X</button></div></div>`;
+            htmlStr += `<div class="inv-item"><span style="color:${item.hex}; font-weight:bold;">${item.name}${isEq ? ' <small style="color:#7ee2a8;">• worn</small>' : ''}</span><div><button class="btn-action btn-equip" onclick="equipItem(${i})" ${isEq?'disabled':''}>${isEq?'Equipped':'Equip'}</button><button class="btn-action btn-delete" title="Delete ${item.name}" aria-label="Delete ${item.name}" onclick="deleteItem(${i})">Delete</button></div></div>`;
         });
         list.innerHTML = htmlStr;
     }
@@ -2375,6 +2396,13 @@ let pitch = 0, yaw = 0;
 const keys = { w: false, a: false, s: false, d: false, space: false };
 const velocity = new THREE.Vector3();
 let canJump = false;
+let walkSpeed = 3.2;
+const WALK_SPEED_CAP = 8.5;
+const WALK_SPEED_RAMP = 0.55;
+const MAX_STEP_HEIGHT = 0.42;
+const DASH_SPEED = 13;
+const DASH_COOLDOWN = 1.15;
+let dashCooldown = 0;
 let nearNPC = false;
 let nearGloveNPC = false;
 
@@ -2415,6 +2443,18 @@ document.addEventListener('keydown', e => {
     if (e.code === 'KeyA') keys.a = true;
     if (e.code === 'KeyD') keys.d = true;
     if (e.code === 'Space') { keys.space = true; }
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && document.pointerLockElement && dashCooldown <= 0) {
+        const dashDir = new THREE.Vector3();
+        if (keys.w) dashDir.z += 1; if (keys.s) dashDir.z -= 1;
+        if (keys.a) dashDir.x -= 1; if (keys.d) dashDir.x += 1;
+        if (dashDir.lengthSq() === 0) dashDir.z = 1;
+        dashDir.normalize();
+        const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+        const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+        velocity.x += (forward.x * dashDir.z + right.x * dashDir.x) * DASH_SPEED;
+        velocity.z += (forward.z * dashDir.z + right.z * dashDir.x) * DASH_SPEED;
+        dashCooldown = DASH_COOLDOWN;
+    }
     if (e.code === 'KeyR' && document.pointerLockElement) startRoll();
     if (e.code === 'KeyT' && document.pointerLockElement) toggleAutoRoll();
     if (e.code === 'KeyI' && gameStarted) toggleModal('inventory-ui');
@@ -2460,6 +2500,8 @@ function animate() {
 
     const currentLuck = buffClover * buffPotionLuck * adminLuckMult * (GLOVES[equippedGlove]?.luck || 1);
     const currentSpeed = buffSeashell * buffPotionSpeed * (GLOVES[equippedGlove]?.speed || 1);
+    walkSpeed = Math.min(WALK_SPEED_CAP, walkSpeed + WALK_SPEED_RAMP * delta);
+    dashCooldown = Math.max(0, dashCooldown - delta);
     gloveNpcOrb.rotation.z += delta * 0.8;
 
     if (auraGroup.children.length > 0) {
@@ -2508,7 +2550,7 @@ function animate() {
     htmlLuckStatus.style.boxShadow = currentLuck > 1 ? `0 0 10px ${htmlLuckStatus.style.color}` : 'none';
 
     let speedSecs = Math.max(seashellTimer, potionSpeedTimer);
-    htmlSpeedStatus.innerText = `SPEED: x${currentSpeed.toFixed(2)} ${speedSecs > 0 ? '('+Math.ceil(speedSecs)+'s)' : ''}`;
+    htmlSpeedStatus.innerText = `SPEED: ${walkSpeed.toFixed(1)}/${WALK_SPEED_CAP} ×${currentSpeed.toFixed(2)} ${speedSecs > 0 ? '('+Math.ceil(speedSecs)+'s)' : ''}`;
     htmlSpeedStatus.style.color = currentSpeed > 1 ? '#FFC0CB' : '#ffffff';
     htmlSpeedStatus.style.boxShadow = currentSpeed > 1 ? '0 0 10px #FFC0CB' : 'none';
 
@@ -2579,34 +2621,47 @@ function animate() {
     interactionPrompt.innerText = nearGloveNPC ? '[E] Craft Gloves' : '[E] Trade';
     interactionPrompt.style.display = nearNPC && document.pointerLockElement ? 'block' : 'none';
 
-    velocity.x -= velocity.x * 10.0 * delta;
-    velocity.z -= velocity.z * 10.0 * delta;
-    velocity.y -= 30.0 * delta; 
+    velocity.x -= velocity.x * 7.5 * delta;
+    velocity.z -= velocity.z * 7.5 * delta;
+    velocity.y -= 30.0 * delta;
 
     if (document.pointerLockElement === document.body) {
-        const speed = 40.0;
         const dir = new THREE.Vector3();
         if (keys.w) dir.z += 1; if (keys.s) dir.z -= 1;
         if (keys.a) dir.x -= 1; if (keys.d) dir.x += 1;
         if (dir.lengthSq() > 0) dir.normalize();
         const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
         const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-        velocity.x += (forward.x * dir.z + right.x * dir.x) * speed * delta;
-        velocity.z += (forward.z * dir.z + right.z * dir.x) * speed * delta;
+        const targetX = (forward.x * dir.z + right.x * dir.x) * walkSpeed * currentSpeed;
+        const targetZ = (forward.z * dir.z + right.z * dir.x) * walkSpeed * currentSpeed;
+        const blend = 1 - Math.exp(-8 * delta);
+        velocity.x += (targetX - velocity.x) * blend;
+        velocity.z += (targetZ - velocity.z) * blend;
         if (keys.space && canJump) { velocity.y = 12.0; canJump = false; }
     }
 
+    const previousX = playerGroup.position.x;
+    const previousZ = playerGroup.position.z;
     playerGroup.position.addScaledVector(velocity, delta);
     playerGroup.rotation.y = yaw;
 
     const gx = Math.round(playerGroup.position.x);
     const gz = Math.round(playerGroup.position.z);
-    const groundY = terrainHeightMap[`${gx},${gz}`];
+    let groundY = terrainHeightMap[`${gx},${gz}`];
     // Terrain columns have a top face at map height + 0.5 because their box
     // is scaled to y + 1 and centered at y / 2. Keep avatar feet on that face.
-    const playerGroundY = groundY === undefined ? undefined : groundY + 0.5;
+    let playerGroundY = groundY === undefined ? undefined : groundY + 0.5;
     if (playerGroundY !== undefined) {
-        if (playerGroup.position.y < playerGroundY) { playerGroup.position.y = playerGroundY; velocity.y = 0; canJump = true; }
+        // A full terrain block is not a step: stop horizontal motion and jump up instead.
+        if (playerGroundY > playerGroup.position.y + MAX_STEP_HEIGHT && velocity.y <= 0) {
+            playerGroup.position.x = previousX; playerGroup.position.z = previousZ;
+            velocity.x = 0; velocity.z = 0;
+            groundY = terrainHeightMap[`${Math.round(previousX)},${Math.round(previousZ)}`];
+            playerGroundY = groundY === undefined ? undefined : groundY + 0.5;
+        }
+        if (playerGroundY !== undefined && playerGroup.position.y < playerGroundY) {
+            playerGroup.position.y = playerGroundY; velocity.y = 0; canJump = true;
+        }
     } else if (playerGroup.position.y < -5) {
         playerGroup.position.set(0, 15, 5); velocity.set(0,0,0);
     }
@@ -2769,6 +2824,23 @@ function buildAdminUI() {
             playCutscene(aura, () => { updateHUD(equippedAura); });
         };
         csGrid.appendChild(btn);
+    });
+
+    // Admin can add and equip a glove without spending its normal crafting cost.
+    const gloveGrid = document.getElementById('admin-glove-grid');
+    gloveGrid.innerHTML = '';
+    Object.entries(GLOVES).forEach(([key, glove]) => {
+        const btn = document.createElement('button');
+        btn.className = 'admin-aura-btn'; btn.style.color = glove.color;
+        btn.style.borderLeftColor = glove.color; btn.style.borderLeftWidth = '3px';
+        btn.textContent = `${glove.name} · Luck ×${glove.luck} · Speed ×${glove.speed}`;
+        btn.onclick = () => {
+            if (!ownedGloves.includes(key)) ownedGloves.push(key);
+            equippedGlove = key; playUIClick(); renderGloveUI(); updateTradeUI(); saveGame();
+            addChatMsg(`🧤 Admin equipped <b style="color:${glove.color}">${glove.name}</b>`, 'system', 7000);
+            closeAdmin();
+        };
+        gloveGrid.appendChild(btn);
     });
 
     // Equip aura buttons — all auras
