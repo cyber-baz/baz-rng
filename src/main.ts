@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { AURAS, CRAFTABLES, GLOVES } from "./game/catalog";
+import { renderAuraList } from "./ui/inventory";
+import { ablyRoom, playersChannel, getAnonymousClientId, initAblyRealtime } from "./network/ably";
 
 // The legacy game uses many ID-based DOM widgets and CDN-provided Ably globals.
 const byId = (id: string): any => document.getElementById(id);
@@ -519,7 +522,6 @@ playerGroup.position.set(0, 15, 5);
 
 // Remote player avatars are lightweight copies rendered locally from Ably presence.
 const remotePlayers = new Map();
-let playersChannel = null;
 let lastPresenceUpdate = 0;
 const playersOnlineLabel = byId('players-online');
 function makeRemoteAvatar(clientId) {
@@ -731,53 +733,16 @@ for (let i = 0; i < 3; i++) spawnItem('potion_speed');
 /** ============================================================
  *  AURA DATA  — 3 new ultra-rare auras added
  * ============================================================ */
-const AURAS = [
-    { name: "Eternal",   chance: 2000000, color: 0xFFF7C7, hex: "#FFF7C7", style: 'genesis',  speed: 0.62, cutscene: 'genesis'  },
-    { name: "Parallax",  chance: 1250000, color: 0x8BE9FD, hex: "#8BE9FD", style: 'nebula',   speed: 0.58, cutscene: 'nebula'   },
-    { name: "Aurora",    chance: 800000,  color: 0x7DFFB2, hex: "#7DFFB2", style: 'eclipse',  speed: 0.53, cutscene: 'eclipse'  },
-    { name: "Genesis",   chance: 500000,  color: 0xE8F4FF, hex: "#E8F4FF", style: 'genesis',  speed: 0.55, cutscene: 'genesis'  },
-    { name: "Prism",     chance: 400000,  color: 0xFFB7FF, hex: "#FFB7FF", style: 'omega',    speed: 0.47, cutscene: 'omega'     },
-    { name: "Nebula",    chance: 300000,  color: 0xFF3399, hex: "#FF3399", style: 'nebula',   speed: 0.48, cutscene: 'nebula'   },
-    { name: "Eclipse",   chance: 250000,  color: 0x9933FF, hex: "#9933FF", style: 'eclipse',  speed: 0.44, cutscene: 'eclipse'  },
-    { name: "Omega",     chance: 100000,  color: 0xFF0000, hex: "#FF0000", style: 'omega',    speed: 0.30, cutscene: 'omega'     },
-    { name: "Supernova", chance: 50000,   color: 0xFF8800, hex: "#FF8800", style: 'supernova', speed: 0.26, cutscene: 'supernova' },
-    { name: "Void",      chance: 25000,   color: 0xAA44FF, hex: "#AA44FF", style: 'divine',   speed: 0.22, cutscene: 'void'      },
-    { name: "Galactic",  chance: 10000,   color: 0x8A2BE2, hex: "#8A2BE2", style: 'divine',   speed: 0.18, cutscene: 'classic'   },
-    { name: "Celestial", chance: 7500,    color: 0x00FFFF, hex: "#00FFFF", style: 'divine',   speed: 0.15, cutscene: 'classic'   },
-    { name: "Divine",    chance: 5000,    color: 0xFFFFFF, hex: "#FFFFFF", style: 'divine',   speed: 0.12, cutscene: 'classic'   },
-    { name: "Immortal",  chance: 2500,    color: 0xFF4500, hex: "#FF4500", style: 'complex',  speed: 0.10 },
-    { name: "Emberveil", chance: 1800,   color: 0xFF7043, hex: "#FF7043", style: 'complex',  speed: 0.095, cutscene: 'classic', cutsceneChance: true },
-    { name: "Mythic",    chance: 1000,    color: 0xFF00FF, hex: "#FF00FF", style: 'complex',  speed: 0.08 },
-    { name: "Legendary", chance: 500,     color: 0xFFD700, hex: "#FFD700", style: 'diamond',  speed: 0.06 },
-    { name: "Tar",       chance: 160,     color: 0x4B3869, hex: "#4B3869", style: 'basic',    speed: 0.045 },
-    { name: "Epic",      chance: 100,     color: 0x800080, hex: "#800080", style: 'diamond',  speed: 0.05 },
-    { name: "Flutter",   chance: 80,      color: 0xF7A8FF, hex: "#F7A8FF", style: 'ring',     speed: 0.038 },
-    { name: "Moss",      chance: 40,      color: 0x72D572, hex: "#72D572", style: 'basic',    speed: 0.028 },
-    { name: "Rare",      chance: 25,      color: 0x00BFFF, hex: "#00BFFF", style: 'ring',     speed: 0.03 },
-    { name: "Drift",     chance: 20,      color: 0xA9D6FF, hex: "#A9D6FF", style: 'ring',     speed: 0.022 },
-    { name: "Glimmer",   chance: 12,      color: 0xFFE6A3, hex: "#FFE6A3", style: 'basic',    speed: 0.016 },
-    { name: "Good",      chance: 10,      color: 0xFFFF00, hex: "#FFFF00", style: 'basic',    speed: 0.01 },
-    { name: "Basic",     chance: 1,       color: 0xFFFFFF, hex: "#ffffff", style: 'none',     speed: 0    }
-];
+
 
 let inventory = [];
 let potions = { luck: 0, speed: 0, grandLuck: 0 };
 let auraFilters = {};
 AURAS.forEach(a => auraFilters[a.name] = false);
 
-const CRAFTABLES = {
-    moonCharm:   { name: 'Moon Charm',   color: '#9c8cff', cost: [['Good', 8], ['Rare', 1]], effect: 'luck' },
-    tideCompass: { name: 'Tide Compass', color: '#56d8ff', cost: [['Rare', 4], ['Epic', 1]], effect: 'speed' },
-    emberSigil:  { name: 'Ember Sigil',  color: '#ff7043', cost: [['Epic', 2], ['Legendary', 1]], effect: 'grand25' },
-    voidLantern: { name: 'Void Lantern', color: '#bf7bff', cost: [['Divine', 1], ['Rare', 5]], effect: 'grand100' },
-    prismCore:   { name: 'Prism Core',   color: '#ffb7ff', cost: [['Mythic', 1], ['Legendary', 2]], effect: 'grand500' }
-};
+
 let craftables = { moonCharm: 0, tideCompass: 0, emberSigil: 0, voidLantern: 0, prismCore: 0 };
-const GLOVES = {
-    breeze: { name: 'Breeze Gloves', color: '#9fdfff', luck: 1, speed: 1.18, cost: [['Basic', 10], ['Good', 2]] },
-    tar: { name: 'Tar Gloves', color: '#9b78c8', luck: 1.35, speed: 0.92, cost: [['Good', 10], ['Rare', 2]] },
-    astral: { name: 'Astral Gloves', color: '#f6d5ff', luck: 1.8, speed: 1.25, cost: [['Epic', 2], ['Legendary', 1]] }
-};
+
 let ownedGloves = [];
 let equippedGlove = 'none';
 
@@ -1906,16 +1871,7 @@ function toggleModal(id) {
 function renderInventory() {
     const list = byId('inv-list');
     byId('inv-count').innerText = inventory.length;
-    if (inventory.length === 0) {
-        list.innerHTML = '<p style="text-align:center; color:#aab4c4; padding:12px;">No auras yet. Roll with R to find some!</p>';
-    } else {
-        let htmlStr = '';
-        inventory.forEach((item, i) => {
-            const isEq = equippedAura === item;
-            htmlStr += `<div class="inv-item"><span style="color:${item.hex}; font-weight:bold;">${item.name}${isEq ? ' <small style="color:#7ee2a8;">• worn</small>' : ''}</span><div><button class="btn-action btn-equip" onclick="equipItem(${i})" ${isEq?'disabled':''}>${isEq?'Equipped':'Equip'}</button><button class="btn-action btn-delete" title="Delete ${item.name}" aria-label="Delete ${item.name}" onclick="deleteItem(${i})">Delete</button></div></div>`;
-        });
-        list.innerHTML = htmlStr;
-    }
+    list.innerHTML = renderAuraList(inventory, equippedAura);
     byId('qty-luck-pot').innerText = potions.luck;
     byId('qty-speed-pot').innerText = potions.speed;
     byId('qty-grandluck-pot').innerText = potions.grandLuck;
@@ -1931,7 +1887,6 @@ function renderInventory() {
             <button class="btn-action" onclick="useCraftable('${key}')" ${craftables[key] <= 0 ? 'disabled' : ''}>Use</button></div>`).join('');
     }
 }
-
 window.equipItem = (i) => { if (!inventory[i]) return; playUIClick(); autoEquipEnabled = false; applyAuraVisuals(inventory[i]); updateHUD(inventory[i]); renderInventory(); saveGame(); };
 window.deleteItem = (i) => {
     playUIClick();
@@ -2562,88 +2517,13 @@ rollEvent.addEventListener('roll', (event: Event) => {
  *  ABLY REALTIME CHAT
  *  Public chat only. Moderator/admin access must be authorized server-side.
  * ============================================================ */
-let ablyRoom = null;
-const ABLY_ROOM_NAME = 'bazs-rng-global';
-const ABLY_TOKEN_ENDPOINT = window.ABLY_TOKEN_ENDPOINT || '/api/ably-token';
 const ablyStatus = document.getElementById('ably-status');
-
 function setAblyStatus(text, color = '#8f98a8') {
     if (ablyStatus) {
         ablyStatus.textContent = text;
         ablyStatus.style.color = color;
     }
 }
-
-function getAnonymousClientId() {
-    const key = 'bazs_rng_client_id';
-    let id = localStorage.getItem(key);
-    if (!id) {
-        id = `player-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-        localStorage.setItem(key, id);
-    }
-    return id;
-}
-
-async function initAblyChat() {
-    if (!window.AblyPubSub || !window.AblyChat) {
-        setAblyStatus('CHAT: SDK unavailable', '#f39c12');
-        return;
-    }
-    const clientId = getAnonymousClientId();
-    const pubsubDeviceClient = AblyPubSub.createClient({
-        authCallback: async (tokenParams, callback) => {
-            try {
-                const endpoint = `${ABLY_TOKEN_ENDPOINT}?clientId=${encodeURIComponent(clientId)}`;
-                const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });
-                if (!response.ok) throw new Error(`Token endpoint returned ${response.status}`);
-                callback(null, await response.json());
-            } catch (error) {
-                callback(error, null);
-            }
-        },
-    });
-    pubsubDeviceClient.connection.on((stateChange) => {
-        if (stateChange.current === 'connected') setAblyStatus('CHAT: online', '#70d6a2');
-        else if (stateChange.current === 'failed' || stateChange.current === 'suspended') setAblyStatus(`CHAT: ${stateChange.current}`, '#e88989');
-        else setAblyStatus(`CHAT: ${stateChange.current}…`);
-    });
-
-    const chatClient = AblyChat.createChatClient(pubsubDeviceClient);
-    ablyRoom = await chatClient.rooms.get(ABLY_ROOM_NAME);
-
-    // Register listeners before attach so no events are missed.
-    ablyRoom.messages.subscribe((event) => {
-        const message = event.message || {};
-        const sender = message.clientId || event.clientId || 'player';
-        addChatMsg(`<b style="color:#7ec8e3;">${escapeHtml(sender)}:</b> ${escapeHtml(String(message.text || ''))}`, 'player', 12000);
-    });
-    ablyRoom.presence.subscribe((event) => {
-        const member = event.member || {};
-        const name = escapeHtml(member.clientId || 'player');
-        if (event.type === 'enter') addChatMsg(`🟢 <b>${name}</b> entered the island chat.`, 'system', 5000);
-        if (event.type === 'leave') addChatMsg(`⚪ <b>${name}</b> left the island chat.`, 'system', 5000);
-    });
-
-    await ablyRoom.attach();
-    await ablyRoom.presence.enter({ status: 'exploring' });
-
-    // Separate Ably channel for live 3D player movement (10 updates/second).
-    playersChannel = pubsubDeviceClient.channels.get('bazs-rng-players');
-    playersChannel.presence.subscribe((presenceMessage) => {
-        const member = presenceMessage;
-        if (member.action === 'leave' || member.action === 'absent') removeRemotePlayer(member.clientId);
-        else updateRemotePlayer(member);
-    });
-    await playersChannel.attach();
-    const existingPlayers = await playersChannel.presence.get();
-    existingPlayers.forEach(updateRemotePlayer);
-    await playersChannel.presence.enter({
-        x: playerGroup.position.x, y: playerGroup.position.y, z: playerGroup.position.z,
-        yaw: playerGroup.rotation.y, moving: false
-    });
-    publishPlayerPosition(true);
-}
-
 
 // Preserve legacy HTML inline handlers while the game is migrated incrementally.
 Object.assign(window, {
@@ -2653,7 +2533,7 @@ Object.assign(window, {
     tradeGrandLuck: window.tradeGrandLuck, tradeLuck: window.tradeLuck, tradeSpeed: window.tradeSpeed
 });
 
-initAblyChat().catch((error) => {
+initAblyRealtime({ addChatMsg, escapeHtml, setAblyStatus, playerGroup, updateRemotePlayer, removeRemotePlayer, publishPlayerPosition }).catch((error) => {
     console.error('Ably chat initialization failed', error);
     setAblyStatus('CHAT: unavailable', '#e88989');
 });
